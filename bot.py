@@ -7,7 +7,7 @@ import unicodedata
 from datetime import time, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from spam_filter import setup_spam_filter
+
 from dotenv import load_dotenv
 from telegram import Update, Poll
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, PollAnswerHandler, ContextTypes
@@ -39,6 +39,7 @@ ALL_TARGETS = [t for t in [GROUP_ID, CHANNEL_ID] if t]
 _topic_raw = os.environ.get("TOPIC_ID", "").strip()
 GROUP_THREAD_ID = int(_topic_raw) if _topic_raw.isdigit() else None
 
+
 def thread_kwargs(chat_id):
     """Adds message_thread_id only for the group, and only if TOPIC_ID is set.
     Channels don't have topics, so this never applies there."""
@@ -46,10 +47,12 @@ def thread_kwargs(chat_id):
         return {"message_thread_id": GROUP_THREAD_ID}
     return {}
 
+
 TIMEZONE = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Riyadh"))
 SEND_TIME = os.environ.get("SEND_TIME", "09:00")
 POLL_TIME = os.environ.get("POLL_TIME", "20:00")
 QUESTIONS_TIME = os.environ.get("QUESTIONS_TIME", "").strip()  # empty/unset = send right after the part, as before
+
 # (Old setting, no longer used for counting days. Kept so existing env vars don't break.)
 START_DATE = date.fromisoformat(os.environ.get("START_DATE", str(date.today())).strip())
 
@@ -74,18 +77,20 @@ BASE_DIR = Path(__file__).parent
 PARTS_DIR = BASE_DIR / "parts"
 DATA_DIR = BASE_DIR / "data"
 DATA_DIR.mkdir(exist_ok=True)
+
 STATE_FILE = DATA_DIR / "state.json"
 RESPONSES_FILE = DATA_DIR / "responses.json"
 REMINDER_FILE = DATA_DIR / "livestream_reminder.txt"
 FAQ_FILE = BASE_DIR / "faq.json"  # lives in the repo, edited via GitHub like parts/
 QUESTIONS_FILE = BASE_DIR / "questions.json"  # discussion/quiz questions per part
 
-
 AUDIO_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".oga"}
 MAX_FILE_MB = 49  # Telegram bots can't upload files larger than ~50MB
+COMMENTARY_DELAY_SECONDS = 5 * 60  # commentary audio is sent this long after the part
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
+
 
 # ---------- storage helpers ----------
 
@@ -94,20 +99,26 @@ def load_json(path, default):
         return json.loads(path.read_text(encoding="utf-8"))
     return default
 
+
 def save_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
 
 def get_state():
     return load_json(STATE_FILE, {"part_offset": 0, "active_polls": {}, "skip_next_auto_send": False})
 
+
 def save_state(state):
     save_json(STATE_FILE, state)
+
 
 def today_local():
     return datetime.now(TIMEZONE).date()
 
+
 def is_rest_day():
     return today_local().weekday() in REST_WEEKDAYS
+
 
 def get_today_day_index():
     """Counts only non-rest days (Sun-Thu) from ANCHOR_DATE, plus any manual
@@ -122,16 +133,24 @@ def get_today_day_index():
         d += timedelta(days=1)
     return ANCHOR_PART - 1 + n + get_state().get("part_offset", 0)
 
+
 def _part_number(path: Path):
     m = re.search(r"part[-_]?(\d+)", path.stem)
     return int(m.group(1)) if m else None
+
+
+def is_commentary(path: Path):
+    return "commentary" in path.stem.lower()
+
 
 def get_all_part_files():
     """Every file in parts/ named like part_1.txt, part_1.pdf, part_1.mp3, ..."""
     return [p for p in PARTS_DIR.iterdir() if p.is_file() and _part_number(p) is not None]
 
+
 def get_day_numbers():
     return sorted({_part_number(p) for p in get_all_part_files()})
+
 
 def get_day_files(idx):
     """All files for a given day, .txt first (used as the message body), then attachments."""
@@ -139,6 +158,7 @@ def get_day_files(idx):
     order = {".txt": 0, ".pdf": 1}
     files.sort(key=lambda p: order.get(p.suffix.lower(), 2))
     return files
+
 
 # ---------- Arabic text ----------
 
@@ -149,20 +169,25 @@ START_TEXT = (
 POLL_QUESTION = "هل قرأت أو سمعت الجزء الذي تم نشره اليوم؟"
 POLL_OPTIONS = ["✅ نعم، قرأته / سمعته", "📖 لا أزال أقرأه / أسمعه", "❌ لم أبدأ بعد"]
 QUESTION_PREFIX = "سؤال اليوم هو:"
+
 NO_PARTS_LEFT_OWNER = "⚠️ لا توجد أجزاء متبقية لنشرها. أضف ملفات جديدة في مجلد parts/."
 FILE_TOO_LARGE_OWNER = "⚠️ الملف {name} حجمه أكبر من {limit}MB، لم يتم إرساله. قلل حجم الملف وحاول مرة أخرى."
+
 DEFAULT_REMINDER_TEXT = "سيتم تحديد تفاصيل موعد ورابط البث المباشر قريبًا. تابعوا هنا للتحديثات."
 REMINDER_HEADER = "🔴 تذكير: هناك بث مباشر لمناقشة الكتاب هذا الأسبوع!\n\n"
+
 FAQ_FALLBACK = (
     "عذرًا، لم أجد إجابة لسؤالك 🤔\n"
     + (f"للمزيد من المعلومات تواصل عبر: {CONTACT_NUMBER}" if CONTACT_NUMBER
        else "يرجى التواصل مع مسؤول المجموعة للمزيد من المعلومات.")
 )
 
+
 # ---------- helpers ----------
 
 def is_owner(update: Update) -> bool:
     return bool(update.effective_user) and update.effective_user.id == OWNER_ID
+
 
 async def notify_owner(context: ContextTypes.DEFAULT_TYPE, text: str):
     try:
@@ -170,8 +195,10 @@ async def notify_owner(context: ContextTypes.DEFAULT_TYPE, text: str):
     except Exception:
         pass
 
+
 def load_questions():
     return load_json(QUESTIONS_FILE, [])
+
 
 def get_questions_for_day(idx):
     for entry in load_questions():
@@ -179,10 +206,13 @@ def get_questions_for_day(idx):
             return entry.get("questions", [])
     return []
 
+
 ARABIC_LETTER_LABELS = ["أ", "ب", "ت", "ث", "ج", "ح", "خ", "د"]
+
 
 async def _send_one_quiz(context, chat_id, is_anonymous, raw_question, raw_options, correct):
     too_long = len(raw_question) > 300 or any(len(o) > 100 for o in raw_options)
+
     if too_long:
         labels = ARABIC_LETTER_LABELS[: len(raw_options)]
         lines = [f"❓ {raw_question}", ""]
@@ -208,15 +238,17 @@ async def _send_one_quiz(context, chat_id, is_anonymous, raw_question, raw_optio
             **thread_kwargs(chat_id),
         )
 
+
 async def send_day_questions(context: ContextTypes.DEFAULT_TYPE, idx: int):
     questions = get_questions_for_day(idx)
     if not questions:
         return
+
     sent = 0
     for q in questions:
         # Written (open) question: no options, sent as a normal message to everyone
         if q.get("text"):
-            message = f"{QUESTION_PREFIX}\n\n{q['text']}"
+            message = q["text"] if q.get("no_prefix") else f"{QUESTION_PREFIX}\n\n{q['text']}"
             try:
                 for chat_id in ALL_TARGETS:
                     await context.bot.send_message(chat_id, message, **thread_kwargs(chat_id))
@@ -225,6 +257,7 @@ async def send_day_questions(context: ContextTypes.DEFAULT_TYPE, idx: int):
             except Exception as e:
                 log.warning(f"Failed to send written question: {e}")
             continue
+
         raw_question = str(q.get("question", ""))
         raw_options = [str(o) for o in q.get("options", [])]
         correct = q.get("correct_index")
@@ -239,8 +272,10 @@ async def send_day_questions(context: ContextTypes.DEFAULT_TYPE, idx: int):
             await asyncio.sleep(1)  # avoid flooding / rate limits
         except Exception as e:
             log.warning(f"Failed to send quiz question: {e}")
+
     if sent:
         await notify_owner(context, f"📝 تم إرسال {sent} سؤال/أسئلة مراجعة للجزء {idx}.")
+
 
 async def send_file_to_group(context: ContextTypes.DEFAULT_TYPE, path: Path):
     """Sends one attachment to every configured target (group and/or channel).
@@ -250,10 +285,13 @@ async def send_file_to_group(context: ContextTypes.DEFAULT_TYPE, path: Path):
     if size_mb > MAX_FILE_MB:
         await notify_owner(context, FILE_TOO_LARGE_OWNER.format(name=path.name, limit=MAX_FILE_MB))
         return False
+
     ext = path.suffix.lower()
     data = path.read_bytes()
     file_id = None
     ok = False
+    label = "تعليق على الجزء" if is_commentary(path) else "جزء"
+
     for chat_id in ALL_TARGETS:
         try:
             source = file_id if file_id else data
@@ -266,7 +304,7 @@ async def send_file_to_group(context: ContextTypes.DEFAULT_TYPE, path: Path):
             elif ext in AUDIO_EXTS:
                 msg = await context.bot.send_audio(
                     chat_id, audio=source, filename=path.name if not file_id else None,
-                    title=f"جزء {_part_number(path)}",
+                    title=f"{label} {_part_number(path)}",
                     **thread_kwargs(chat_id),
                 )
                 file_id = file_id or msg.audio.file_id
@@ -278,20 +316,31 @@ async def send_file_to_group(context: ContextTypes.DEFAULT_TYPE, path: Path):
             await notify_owner(context, f"⚠️ فشل إرسال {path.name} إلى {chat_id}.")
     return ok
 
+
+async def send_commentary_job(context: ContextTypes.DEFAULT_TYPE):
+    path = context.job.data
+    if await send_file_to_group(context, path):
+        await notify_owner(context, f"✅ تم نشر التعليق على الجزء {_part_number(path)}.")
+
+
 # ---------- fallback if someone DMs the bot directly ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(START_TEXT)
 
+
 async def help_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(START_TEXT)
+
 
 # ---------- FAQ ----------
 
 def load_faq():
     return load_json(FAQ_FILE, [])
 
+
 ARABIC_DIACRITICS = re.compile(r"[\u064B-\u0652\u0670\u0640]")  # harakat, dagger alef, tatweel
+
 
 def normalize_ar(text: str) -> str:
     """Makes Arabic matching forgiving of invisible differences — diacritics,
@@ -300,6 +349,7 @@ def normalize_ar(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = ARABIC_DIACRITICS.sub("", text)
     return text
+
 
 def find_faq_answer(query: str):
     query_norm = normalize_ar(query.strip())
@@ -315,6 +365,7 @@ def find_faq_answer(query: str):
                     answer = answer.replace("__CONTACT_PLACEHOLDER__", contact)
                 return answer
     return None
+
 
 async def faq_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.message.text.partition(" ")[2].strip()
@@ -332,6 +383,7 @@ async def faq_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.message.reply_text(find_faq_answer(query) or FAQ_FALLBACK)
 
+
 async def faq_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Watches every group message: replies with the FAQ answer if the text
     mentions the bot (always replies, with fallback) or simply contains a
@@ -341,20 +393,24 @@ async def faq_watch(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     log.info(f"faq_watch received: {text!r}")
     log.info(f"faq_watch normalized: {normalize_ar(text)!r}")
+
     bot_username = context.bot.username
     mentioned = bool(bot_username) and f"@{bot_username}" in text
+
     if mentioned:
         query = text.replace(f"@{bot_username}", "").strip()
         answer = find_faq_answer(query) or FAQ_FALLBACK
         log.info(f"faq_watch mention match: {answer!r}")
         await update.message.reply_text(answer)
         return
+
     answer = find_faq_answer(text)
     log.info(f"faq_watch keyword match: {answer!r}")
     all_keywords = [kw for e in load_faq() for kw in e.get("keywords", [])]
     log.info(f"faq_watch loaded keywords: {all_keywords!r}")
     if answer:
         await update.message.reply_text(answer)
+
 
 # ---------- owner-only handlers ----------
 
@@ -369,6 +425,7 @@ async def topic_id(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.message.reply_text("هذه ليست داخل Topic محدد (أو الموضوعات غير مفعّلة هنا).")
 
+
 async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
@@ -380,6 +437,7 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"{targets}"
     )
 
+
 async def do_send_part(context: ContextTypes.DEFAULT_TYPE):
     idx = get_today_day_index()
     if idx < 1:
@@ -389,8 +447,10 @@ async def do_send_part(context: ContextTypes.DEFAULT_TYPE):
         await notify_owner(context, NO_PARTS_LEFT_OWNER)
         return
 
-    text_file = next((f for f in files if f.suffix.lower() == ".txt"), None)
-    attachments = [f for f in files if f.suffix.lower() != ".txt"]
+    text_file = next((f for f in files if f.suffix.lower() == ".txt" and not is_commentary(f)), None)
+    attachments = [f for f in files if f.suffix.lower() != ".txt" and not is_commentary(f)]
+    commentaries = [f for f in files if f.suffix.lower() != ".txt" and is_commentary(f)]
+
     header = f"📖 جزء اليوم ({idx})"
     message = f"{header}:\n\n{text_file.read_text(encoding='utf-8')}" if text_file else header
 
@@ -402,11 +462,15 @@ async def do_send_part(context: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             log.warning(f"Failed to post part to {chat_id}: {e}")
             await notify_owner(context, f"⚠️ فشل نشر الجزء {idx} في {chat_id}. تأكد أن البوت عضو/مشرف فيها ولديه صلاحية الإرسال.")
+
     if not sent_ok:
         return
 
     for f in attachments:
         await send_file_to_group(context, f)
+
+    for f in commentaries:
+        context.job_queue.run_once(send_commentary_job, COMMENTARY_DELAY_SECONDS, data=f)
 
     if not QUESTIONS_TIME:
         # No separate time configured — keep the old behavior of sending
@@ -415,6 +479,7 @@ async def do_send_part(context: ContextTypes.DEFAULT_TYPE):
 
     formats = ", ".join(sorted({f.suffix.lower().lstrip(".") for f in files}))
     await notify_owner(context, f"✅ تم نشر الجزء {idx} ({formats}) في المجموعة.")
+
 
 async def do_send_poll(context: ContextTypes.DEFAULT_TYPE):
     state = get_state()
@@ -433,6 +498,7 @@ async def do_send_poll(context: ContextTypes.DEFAULT_TYPE):
         log.warning(f"Failed to post poll to group: {e}")
         await notify_owner(context, "⚠️ فشل نشر الاستطلاع في المجموعة.")
         return
+
     if CHANNEL_ID:
         try:
             # Channels only allow anonymous polls — a Telegram platform rule
@@ -445,12 +511,15 @@ async def do_send_poll(context: ContextTypes.DEFAULT_TYPE):
         except Exception as e:
             log.warning(f"Failed to post poll to channel: {e}")
             await notify_owner(context, "⚠️ فشل نشر الاستطلاع في القناة.")
+
     await notify_owner(context, "✅ تم نشر استطلاع القراءة.")
+
 
 def get_reminder_text():
     if REMINDER_FILE.exists():
         return REMINDER_FILE.read_text(encoding="utf-8").strip()
     return DEFAULT_REMINDER_TEXT
+
 
 async def do_send_reminder(context: ContextTypes.DEFAULT_TYPE):
     message = REMINDER_HEADER + get_reminder_text()
@@ -465,13 +534,16 @@ async def do_send_reminder(context: ContextTypes.DEFAULT_TYPE):
     if sent_ok:
         await notify_owner(context, "✅ تم نشر تذكير البث المباشر.")
 
+
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
     await do_send_reminder(context)
+
 
 async def reminder_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
     await do_send_reminder(context)
+
 
 async def set_livestream(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
@@ -487,12 +559,14 @@ async def set_livestream(update: Update, context: ContextTypes.DEFAULT_TYPE):
     REMINDER_FILE.write_text(text, encoding="utf-8")
     await update.message.reply_text("تم تحديث نص تذكير البث المباشر ✅")
 
+
 async def send_rest_day_message(context: ContextTypes.DEFAULT_TYPE):
     for chat_id in ALL_TARGETS:
         try:
             await context.bot.send_message(chat_id, REST_DAY_TEXT, **thread_kwargs(chat_id))
         except Exception as e:
             log.warning(f"Failed to post rest-day message to {chat_id}: {e}")
+
 
 async def send_part_job(context: ContextTypes.DEFAULT_TYPE):
     if is_rest_day():
@@ -506,13 +580,12 @@ async def send_part_job(context: ContextTypes.DEFAULT_TYPE):
         return
     await do_send_part(context)
 
+
 async def send_poll_job(context: ContextTypes.DEFAULT_TYPE):
     if is_rest_day():
         return
-    idx = get_today_day_index()
-    if idx < 1 or not get_day_files(idx):
-        return #no part today so no poll
     await do_send_poll(context)
+
 
 async def questions_job(context: ContextTypes.DEFAULT_TYPE):
     if is_rest_day():
@@ -521,10 +594,12 @@ async def questions_job(context: ContextTypes.DEFAULT_TYPE):
     if idx >= 1:
         await send_day_questions(context, idx)
 
+
 async def send_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
     await do_send_part(context)
+
 
 async def questions_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
@@ -532,10 +607,12 @@ async def questions_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     idx = get_today_day_index()
     await send_day_questions(context, idx)
 
+
 async def poll_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
     await do_send_poll(context)
+
 
 async def skip_part(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
@@ -544,6 +621,7 @@ async def skip_part(update: Update, context: ContextTypes.DEFAULT_TYPE):
     state["part_offset"] = state.get("part_offset", 0) + 1
     save_state(state)
     await update.message.reply_text(f"تم التخطي. يوم اليوم أصبح: {get_today_day_index()}")
+
 
 async def skip_today(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
@@ -554,6 +632,7 @@ async def skip_today(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "تم إلغاء الإرسال التلقائي القادم اليوم. سيتم إرسال الجزء التالي في موعده المعتاد غدًا."
     )
+
 
 async def poll_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     answer = update.poll_answer
@@ -572,6 +651,7 @@ async def poll_answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     save_json(RESPONSES_FILE, responses)
 
+
 async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
         return
@@ -583,6 +663,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE):
              for uid, info in responses.items()]
     await update.message.reply_text("نتائج آخر استطلاع:\n" + "\n".join(lines))
 
+
 # ---------- ask an admin (private reply via the bot) ----------
 
 ASK_USAGE = "استخدم: /ask متبوعًا بسؤالك، مثال:\n/ask هل هناك جلسة نقاش هذا الأسبوع؟"
@@ -592,12 +673,14 @@ ASK_NEED_START_GROUP = (
     "أرسل /start هناك، ثم أعد إرسال سؤالك هنا بـ /ask."
 )
 
+
 async def ask_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     question = update.message.text.partition(" ")[2].strip()
     user = update.effective_user
     if not question:
         await update.message.reply_text(ASK_USAGE)
         return
+
     try:
         await context.bot.send_message(
             user.id, f"📩 سؤالك:\n{question}\n\nسيصلك الرد هنا قريبًا بإذن الله."
@@ -606,6 +689,7 @@ async def ask_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         bot_username = context.bot.username
         await update.message.reply_text(ASK_NEED_START_GROUP.format(bot_username=bot_username))
         return
+
     try:
         await context.bot.send_message(
             OWNER_ID,
@@ -615,6 +699,7 @@ async def ask_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         pass
     await update.message.reply_text(ASK_RECEIVED_GROUP)
+
 
 async def reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update):
@@ -635,16 +720,16 @@ async def reply_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"⚠️ تعذر إرسال الرد: {e}")
 
+
 # ---------- main ----------
 
 def parse_hhmm(s):
     h, m = s.split(":")
     return time(hour=int(h), minute=int(m), tzinfo=TIMEZONE)
 
+
 def main():
     app = Application.builder().token(BOT_TOKEN).build()
-    setup_spam_filter(app, GROUP_ID, OWNER_ID)
-
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
@@ -666,6 +751,7 @@ def main():
 
     app.job_queue.run_daily(send_part_job, time=parse_hhmm(SEND_TIME))
     app.job_queue.run_daily(send_poll_job, time=parse_hhmm(POLL_TIME))
+
     if QUESTIONS_TIME:
         app.job_queue.run_daily(questions_job, time=parse_hhmm(QUESTIONS_TIME))
 
@@ -682,7 +768,9 @@ def main():
         "Bot started. Posting to group %s. Parts at %s, polls at %s, %s, %s (%s)",
         GROUP_ID, SEND_TIME, POLL_TIME, questions_status, reminder_status, TIMEZONE,
     )
+
     app.run_polling()
+
 
 if __name__ == "__main__":
     main()
