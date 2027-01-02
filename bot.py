@@ -581,7 +581,7 @@ async def send_part_job(context: ContextTypes.DEFAULT_TYPE):
     if state.get("paused"):
         # Hold the part counter back for each missed reading day, so that
         # after /resume the bot continues from where it stopped.
-        if not is_rest_day():
+        if not is_rest_day() and get_today_day_index() >= 1:
             state["part_offset"] = state.get("part_offset", 0) - 1
             save_state(state)
         return
@@ -762,7 +762,18 @@ def parse_hhmm(s):
     return time(hour=int(h), minute=int(m), tzinfo=TIMEZONE)
 
 
+def reset_counters_for_new_book():
+    """A changed ANCHOR_DATE means a new book: forget old skips and pause offsets."""
+    state = get_state()
+    if state.get("anchor_date") != ANCHOR_DATE.isoformat():
+        state["anchor_date"] = ANCHOR_DATE.isoformat()
+        state["part_offset"] = 0
+        state["skip_next_auto_send"] = False
+        save_state(state)
+
+
 def main():
+    reset_counters_for_new_book()
     app = Application.builder().token(BOT_TOKEN).build()
 
     app.add_handler(CommandHandler("start", start))
