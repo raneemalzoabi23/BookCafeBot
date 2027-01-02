@@ -105,11 +105,15 @@ def save_json(path, data):
 
 
 def get_state():
-    return load_json(STATE_FILE, {"part_offset": 0, "active_polls": {}, "skip_next_auto_send": False})
+    return load_json(STATE_FILE, {"part_offset": 0, "active_polls": {}, "skip_next_auto_send": False, "paused": False})
 
 
 def save_state(state):
     save_json(STATE_FILE, state)
+
+
+def is_paused():
+    return get_state().get("paused", False)
 
 
 def today_local():
@@ -431,9 +435,11 @@ async def status(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     idx = get_today_day_index()
     targets = f"المجموعة: {GROUP_ID}" + (f"\nالقناة: {CHANNEL_ID}" if CHANNEL_ID else "")
+    sending = "⏸️ متوقف مؤقتًا" if is_paused() else "▶️ يعمل"
     await update.message.reply_text(
         f"يوم اليوم: {idx}\n"
         f"إجمالي الأيام المتوفرة: {len(get_day_numbers())}\n"
+        f"الإرسال التلقائي: {sending}\n"
         f"{targets}"
     )
 
@@ -536,6 +542,8 @@ async def do_send_reminder(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def reminder_job(context: ContextTypes.DEFAULT_TYPE):
+    if is_paused():
+        return
     await do_send_reminder(context)
 
 
@@ -569,10 +577,17 @@ async def send_rest_day_message(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def send_part_job(context: ContextTypes.DEFAULT_TYPE):
+    state = get_state()
+    if state.get("paused"):
+        # Hold the part counter back for each missed reading day, so that
+        # after /resume the bot continues from where it stopped.
+        if not is_rest_day():
+            state["part_offset"] = state.get("part_offset", 0) - 1
+            save_state(state)
+        return
     if is_rest_day():
         await send_rest_day_message(context)
         return
-    state = get_state()
     if state.get("skip_next_auto_send"):
         state["skip_next_auto_send"] = False
         save_state(state)
@@ -582,17 +597,36 @@ async def send_part_job(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def send_poll_job(context: ContextTypes.DEFAULT_TYPE):
-    if is_rest_day():
+    if is_rest_day() or is_paused():
         return
     await do_send_poll(context)
 
 
 async def questions_job(context: ContextTypes.DEFAULT_TYPE):
-    if is_rest_day():
+    if is_rest_day() or is_paused():
         return
     idx = get_today_day_index()
     if idx >= 1:
         await send_day_questions(context, idx)
+
+
+async def pause(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+    state = get_state()
+    state["paused"] = True
+    save_state(state)
+    await update.message.reply_text("⏸️ تم إيقاف الإرسال التلقائي. أرسل /resume للاستئناف.")
+
+
+async def resume(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_owner(update):
+        return
+    state = get_state()
+    state["paused"] = False
+    state["skip_next_auto_send"] = False
+    save_state(state)
+    await update.message.reply_text("▶️ تم استئناف الإرسال التلقائي، ابتداءً من الموعد القادم.")
 
 
 async def send_now(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -740,6 +774,8 @@ def main():
     app.add_handler(CommandHandler("poll_now", poll_now))
     app.add_handler(CommandHandler("skip_part", skip_part))
     app.add_handler(CommandHandler("skip_today", skip_today))
+    app.add_handler(CommandHandler("pause", pause))
+    app.add_handler(CommandHandler("resume", resume))
     app.add_handler(CommandHandler("reminder_now", reminder_now))
     app.add_handler(CommandHandler("set_livestream", set_livestream))
     app.add_handler(CommandHandler("report", report))
